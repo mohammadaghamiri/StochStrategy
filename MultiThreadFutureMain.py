@@ -5,7 +5,7 @@ import os
 
 
 symbols = ['BTCUSDT']
-timeFrame =[['1m','5m']]
+timeFrame =[['15m','1h']]
 
 async def main():
     tasks = []

@@ -1,85 +1,51 @@
-import asyncio
-import json
-import ssl
 import websockets
+import json
+import asyncio
+from datetime import datetime, timedelta
 
 
+
+# WebSocket for new data
 @staticmethod
 async def binance_websocket(symbol, timeframe, data_queue):
-    # تمیز کردن نام جفت‌ارز
-    clean_symbol = (
-        symbol.upper()
-        .replace("/", "")
-        .replace(":USDT", "")
-        .replace(":USDC", "")
-        .lower()
-    )
+    #url = f"wss://fstream.binance.com/stream?streams={symbol.lower()}@kline_{timeframe}"
+    url = f"wss://stream.binance.com:9443/ws/{symbol.lower()}@kline_{timeframe}"
 
-    # آدرس رسمی بایننس فیوچرز
-    url = f"wss://fstream.binance.com/ws/{clean_symbol}@kline_{timeframe}"
+    
+    while True:  # Loop برای Reconnect در صورت قطع شدن
+        print(f"🌐 Connecting to Binance WebSocket: {url}")
 
-    # SSL امن (بدون غیرفعال کردن تأیید گواهی)
-    ssl_context = ssl.create_default_context()
-
-    while True:
-        print(f"🌐 Connecting to Binance Futures WebSocket: {url}")
         try:
-            async with websockets.connect(
-                url,
-                ping_interval=30,
-                ping_timeout=10,
-                ssl=ssl_context
-            ) as ws:
-                print(f"✅ Connected: {clean_symbol} ({timeframe})")
+            async with websockets.connect(url, ping_interval=60,ping_timeout=20) as ws:
+                print("✅ WebSocket connected!")
 
-                async for response in ws:
+                while True:
                     try:
-                        print(f"RAW: {response[:80]}")  # ← این رو اول از همه بذار
-
+                        response = await asyncio.wait_for(ws.recv(), timeout=60)  # 10 ثانیه Timeout
                         data = json.loads(response)
 
-                        if "k" not in data:
-                            continue
+                        if 'k' in data:
+                            kline = data['k']
+                            #print(f"➔ Live Price for {symbol}: {kline['c']}")
+                            if kline['x']:  # کندل بسته شده
+                                new_data = [
+                                    kline['t'], float(kline['o']), float(kline['h']), float(kline['l']), float(kline['c']), float(kline['v'])
+                                ]
+                                await data_queue.put(new_data)
+                                print(f"🔹 WebSocket {symbol}/{timeframe} received: {new_data}")  # بررسی دریافت داده
 
-                        kline = data["k"]
-                        print(
-                            f"➔ [{clean_symbol} - {timeframe}] "
-                            f"Price: {kline['c']} | Closed: {kline['x']}"
-                        )
+                                #print(f"📈 Kline closed: {kline['c']} at {datetime.fromtimestamp(kline['t'] / 1000)}")
 
-                        if kline["x"]:  # فقط کندل بسته‌شده
-                            new_data = [
-                                kline["t"],
-                                float(kline["o"]),
-                                float(kline["h"]),
-                                float(kline["l"]),
-                                float(kline["c"]),
-                                float(kline["v"]),
-                            ]
-                            await data_queue.put(new_data)
-                            print(f"🔹 Candle closed [{clean_symbol}/{timeframe}]: {new_data}")
-
-                    except json.JSONDecodeError as e:
-                        print(f"❌ JSON parse error: {e}")
-                    except KeyError as e:
-                        print(f"❌ Missing key in kline data: {e}")
+                    except asyncio.TimeoutError:
+                        print("⚠️ No data received, sending ping...")
+                        await ws.ping()  # ارسال پینگ برای جلوگیری از قطع شدن
+                    except (asyncio.CancelledError, websockets.exceptions.ConnectionClosed):
+                        print("❌ WebSocket connection closed, reconnecting...")
+                        break  # خروج از حلقه داخلی، تلاش مجدد برای اتصال
                     except Exception as e:
-                        print(f"❌ Unexpected message error: {e}")
+                        print(f"❌ Unexpected error in WebSocket: {e}")
+                        break  # هر خطای غیرمنتظره باعث تلاش مجدد می‌شود
 
-        except websockets.exceptions.ConnectionClosedOK:
-            print("⚠️ Connection closed cleanly, reconnecting in 5s...")
-            await asyncio.sleep(5)
-        except websockets.exceptions.ConnectionClosedError as e:
-            print(f"⚠️ Connection closed with error ({e}), reconnecting in 5s...")
-            await asyncio.sleep(5)
-        except asyncio.CancelledError:
-            print("🛑 WebSocket task cancelled.")
-            raise  # باید re-raise بشه
-        except OSError as e:
-            # خطای DNS یا شبکه
-            print(f"❌ Network/DNS error: {e}")
-            print("💡 Check your internet connection or use a VPN.")
-            await asyncio.sleep(10)
         except Exception as e:
-            print(f"❌ Unexpected error: {e}, reconnecting in 5s...")
-            await asyncio.sleep(5)
+            print(f"❌ WebSocket error: {e}, reconnecting in 5s...")
+            await asyncio.sleep(5)  # صبر برای Reconnect

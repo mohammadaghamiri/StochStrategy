@@ -114,24 +114,6 @@ class MyStrategy(bt.Strategy):
         self.order = None 
         self.current_entry_price = float('nan') 
 
-
-    def notify_order(self, order):
-        if order.status in [order.Submitted, order.Accepted]:
-            return 
-
-        if order.status in [order.Completed]:
-            if order.isbuy():
-                self.log(f'BUY EXECUTED, Price: {order.executed.price:.2f}, Cost: {order.executed.value:.2f}, Comm: {order.executed.comm:.2f}')
-                self.current_entry_price = order.executed.price
-            elif order.issell():
-                self.log(f'SELL EXECUTED, Price: {order.executed.price:.2f}, Cost: {order.executed.value:.2f}, Comm: {order.executed.comm:.2f}')
-                self.current_entry_price = order.executed.price 
-
-            self.order = None 
-        elif order.status in [order.Canceled, order.Margin, order.Rejected]:
-            #self.log(f'Order Canceled/Margin/Rejected: {order.status}')
-            self.order = None
-
     def notify_trade(self, trade):
         if not trade.isclosed:
             return
