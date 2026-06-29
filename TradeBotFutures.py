@@ -98,9 +98,7 @@ async def run_strategy_for_symbol(symbol,time):
 
                     cerebro.adddata(data_feed, name=time)
 
-                    print(f"🚀 Running strategy update for {symbol}/{time} (Cash: {current_cash}) ")
                     cerebro.run()
-                    current_cash = cerebro.broker.get_cash()
 
             except Exception as e:
                 print(f"❌ Error in main loop for {symbol}: {e}")

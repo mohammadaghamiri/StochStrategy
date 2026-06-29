@@ -123,8 +123,10 @@ class MyStrategy(bt.Strategy):
 
     def log(self, txt, dt=None):
         dt = dt or self.data.datetime.datetime(0)
-        #asyncio.create_task(self.telegram.send_telegram_message(f'{dt.isoformat()}, {txt}',self.live_data))
-        print(f'{dt.isoformat()}, {txt}')
+        if self.live_data:
+            asyncio.create_task(self.telegram.send_telegram_message(f'{dt.isoformat()}, {txt}',self.live_data))
+        else:
+            print(f'{dt.isoformat()}, {txt}')
 
    
     def next(self):
