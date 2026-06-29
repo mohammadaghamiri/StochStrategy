@@ -10,7 +10,7 @@ import ccxt
 import nest_asyncio 
 
 
-async def run_strategy_for_symbol(symbol,time_klein,time_gross):
+async def run_strategy_for_symbol(symbol,time):
     try:
         teleg = Telegram()
         await teleg.send_telegram_message(f"🚀 Bot started for {symbol}",live_data=True)
@@ -18,49 +18,40 @@ async def run_strategy_for_symbol(symbol,time_klein,time_gross):
         symbol_ccxt = symbol.replace("USDC", "/USDC:USDC").replace("USDT", "/USDT:USDT")
 
         data_queue = asyncio.Queue()
-        data_queue_1h = asyncio.Queue()
 
-        df = HistoricalData.fetch_historical_data(symbol, time_klein, 1500)
-        df_gross = HistoricalData.fetch_historical_data(symbol, time_gross, 500)
+        df = HistoricalData.fetch_historical_data(symbol, time, 1500)
 
-        if df.empty or df_gross.empty:
+        if df.empty:
             print(f"❌ No historical data for {symbol}")
             return
 
-        await HistoricalData.ensure_data_is_up_to_date(symbol_ccxt, time_klein, df)
-        await HistoricalData.ensure_data_is_up_to_date(symbol_ccxt, time_gross, df_gross)
+        await HistoricalData.ensure_data_is_up_to_date(symbol_ccxt, time, df)
 
         # WebSocket tasks
-        asyncio.create_task(webSocket.binance_websocket(symbol.lower(), time_klein, data_queue))
-        asyncio.create_task(webSocket.binance_websocket(symbol.lower(), time_gross, data_queue_1h))
+        asyncio.create_task(webSocket.binance_websocket(symbol.lower(), time, data_queue))
 
         # Initial run
         cerebro = bt.Cerebro()
         cerebro.addstrategy(MyStrategy, telegram_client=teleg, live_data=False,Symbol=symbol)
 
         data_feed = bt.feeds.PandasData(dataname=df)
-        data_feed_1h = bt.feeds.PandasData(dataname=df_gross)
 
-        cerebro.adddata(data_feed, name=time_klein)
-        cerebro.adddata(data_feed_1h, name=time_gross)
-        cerebro.broker.set_cash(100.0)
-        cerebro.broker.setcommission(commission=0.001)
+        cerebro.adddata(data_feed, name=time)
+       
         
         print(f"🚀 Running initial backtest for {symbol}...")
         cerebro.run()
         current_cash = cerebro.broker.get_cash()
 
-        timeout_klein = get_timeout(time_klein)
-        timeout_gross = get_timeout(time_gross)
+        timeout = get_timeout(time)
 
 
         while True:
             try:
                 updated = False
                 task1 = asyncio.create_task(data_queue.get())
-                task2 = asyncio.create_task(data_queue_1h.get())
                 done, pending = await asyncio.wait(
-                    [task1, task2],
+                    [task1],
                     return_when=asyncio.FIRST_COMPLETED,
                     timeout=60
                 )
@@ -75,12 +66,6 @@ async def run_strategy_for_symbol(symbol,time_klein,time_gross):
                             new_row.set_index('timestamp', inplace=True)
                             df = pd.concat([df, new_row]).tail(400)
                             updated = True
-                        elif task == task2:
-                            new_row_1h = pd.DataFrame([new_data], columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-                            new_row_1h['timestamp'] = pd.to_datetime(new_row_1h['timestamp'], unit='ms')
-                            new_row_1h.set_index('timestamp', inplace=True)
-                            df_gross = pd.concat([df_gross, new_row_1h]).tail(400)
-                            updated = True
 
                 for task in pending:
                     task.cancel()
@@ -90,19 +75,14 @@ async def run_strategy_for_symbol(symbol,time_klein,time_gross):
 
                 if updated:
                     print(df.tail(5))
-                    print(df_gross.tail(5))
                     cerebro = bt.Cerebro()
                     cerebro.addstrategy(MyStrategy, telegram_client=teleg, live_data=True, Symbol=symbol)
 
                     data_feed = bt.feeds.PandasData(dataname=df)
-                    data_feed_1h = bt.feeds.PandasData(dataname=df_gross)
 
-                    cerebro.adddata(data_feed, name=time_klein)
-                    cerebro.adddata(data_feed_1h, name=time_gross)
-                    cerebro.broker.set_cash(current_cash)
-                    cerebro.broker.setcommission(commission=0.001)
+                    cerebro.adddata(data_feed, name=time)
 
-                    print(f"🚀 Running strategy update for {symbol}/{time_klein} (Cash: {current_cash}) ")
+                    print(f"🚀 Running strategy update for {symbol}/{time} (Cash: {current_cash}) ")
                     cerebro.run()
                     current_cash = cerebro.broker.get_cash()
 

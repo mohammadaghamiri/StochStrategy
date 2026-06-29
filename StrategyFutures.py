@@ -20,7 +20,7 @@ class MyStrategy(bt.Strategy):
         ('macd_fast_exit', 5),
         ('macd_slow_exit', 13),
         ('macd_signal_exit', 4),
-        ('stoch_k', 8),
+        ('stoch_k', 14),
         ('stoch_d', 3),
         ("stoch_slowing", 3),
         ('stoch_1h_k', 11),
@@ -41,19 +41,14 @@ class MyStrategy(bt.Strategy):
     
     def __init__(self, telegram_client=None, live_data=False,Symbol=''):
         
-        self.data_klein = self.datas[0]        
-        self.data_gross = self.datas[1]
+        self.data = self.datas[0]        
 
          # 📌 تعریف اندیکاتورها
-        self.ema9_klein = bt.indicators.EMA(self.data_klein, period=self.params.ema_9)
-        self.ema20_klein = bt.indicators.EMA(self.data_klein,period=self.params.ema_20)
-        self.ema50_klein = bt.indicators.EMA(self.data_klein,period=self.params.ema_50)
-        self.ema9_gross = bt.indicators.EMA(self.data_gross, period=self.params.ema_9)
-        self.ema20_gross = bt.indicators.EMA(self.data_gross, period=self.params.ema_20)
-        self.ema50_gross = bt.indicators.EMA(self.data_gross, period=self.params.ema_50)
-        self.ema200_klein = bt.indicators.EMA(self.data_klein,period=self.params.ema_200)
-        self.ema200_gross = bt.indicators.EMA(self.data_gross,period=self.params.ema_200)
-        self.macd_klein = bt.indicators.MACD(
+        self.ema9 = bt.indicators.EMA(self.data, period=self.params.ema_9)
+        self.ema20 = bt.indicators.EMA(self.data,period=self.params.ema_20)
+        self.ema50 = bt.indicators.EMA(self.data,period=self.params.ema_50)
+        self.ema200 = bt.indicators.EMA(self.data,period=self.params.ema_200)
+        self.macd = bt.indicators.MACD(
             period_me1=self.params.macd_fast,
             period_me2=self.params.macd_slow,
             period_signal=self.params.macd_signal
@@ -63,53 +58,45 @@ class MyStrategy(bt.Strategy):
             period_me2=self.params.macd_slow_exit,
             period_signal=self.params.macd_signal_exit
         )
-        self.rsi_gross = bt.indicators.RSI(self.data_gross.close, period=14)
-        self.rsi_klein = bt.indicators.RSI(self.data_klein.close, period=14)
-        self.histo = self.macd_klein.macd - self.macd_klein.signal
-        self.stoch_klein = bt.indicators.Stochastic(
-            self.data_klein,
+        self.rsi = bt.indicators.RSI(self.data.close, period=14)
+        self.histo = self.macd.macd - self.macd.signal
+        self.stoch = bt.indicators.Stochastic(
+            self.data,
             period=self.params.stoch_k,
             period_dfast=self.params.stoch_d,
             period_dslow=self.params.stoch_slowing,
             movav=bt.indicators.SMA
 
         )
-        self.stoch_gross = bt.indicators.Stochastic(
-            self.data_gross,
-            period=self.params.stoch_1h_k,
-            period_dfast=self.params.stoch_d,
-            period_dslow=self.params.stoch_slowing,
-            movav=bt.indicators.SMA
-
-        )
-        self.crossover_macd_klein = bt.ind.CrossOver(self.macd_klein.macd, self.macd_klein.signal)
+    
+        self.crossover_macd = bt.ind.CrossOver(self.macd.macd, self.macd.signal)
         self.crossover_macd_exit = bt.ind.CrossOver(self.macd_exit.macd, self.macd_exit.signal)
         #Ema Crossovers
-        self.crossover_ema920 = bt.ind.CrossOver(self.ema9_klein,self.ema20_klein)
-        self.crossover_ema950 = bt.ind.CrossOver(self.ema9_klein,self.ema50_klein)
-        self.crossover_ema9200 = bt.ind.CrossOver(self.ema9_klein,self.ema200_klein)
-        self.crossover_ema2050 = bt.ind.CrossOver(self.ema20_klein,self.ema50_klein)
-        self.crossover_ema20200 = bt.ind.CrossOver(self.ema20_klein,self.ema200_klein)
+        self.crossover_ema920 = bt.ind.CrossOver(self.ema9,self.ema20)
+        self.crossover_ema950 = bt.ind.CrossOver(self.ema9,self.ema50)
+        self.crossover_ema9200 = bt.ind.CrossOver(self.ema9,self.ema200)
+        self.crossover_ema2050 = bt.ind.CrossOver(self.ema20,self.ema50)
+        self.crossover_ema20200 = bt.ind.CrossOver(self.ema20,self.ema200)
 
+        self.Lowest_low = bt.indicators.Lowest(self.data.low, period = 5)
+        self.highest_high = bt.indicators.Highest(self.data.high, period = 5)
 
         self.last_signal_bar = -self.params.delay_bars  # آخرین سیگنال معتبر
         self.telegram = telegram_client  # ارسال پیام به تلگرام
         self.live_data = live_data
         self.Symbol = Symbol
         if live_data:
-            self.index_gross = 0
-            self.index_klein = -1
+            self.index = 0
         else:
-            self.index_gross = -1
-            self.index_klein = 0
+            self.index = 0
 
-        self.max_delay = self.get_max_delay(self.data_klein._name,1.3)  # ← خروجی: timedelta(seconds=30)
+        self.max_delay = self.get_max_delay(self.data._name,1.3)  # ← خروجی: timedelta(seconds=30)
         self.reason = "empty"
 
 
-        self.dataclose = self.data_klein.close
-        self.datahigh = self.data_klein.high
-        self.datalow = self.data_klein.low
+        self.dataclose = self.data.close
+        self.datahigh = self.data.high
+        self.datalow = self.data.low
 
         self.order = None 
         self.current_entry_price = float('nan') 
@@ -120,7 +107,7 @@ class MyStrategy(bt.Strategy):
         #self.log(f'OPERATION PROFIT, GROSS {trade.pnl:.2f}, NET {trade.pnlcomm:.2f}')
 
     def log(self, txt, dt=None):
-        dt = dt or self.data_klein.datetime.datetime(0)
+        dt = dt or self.data.datetime.datetime(0)
         asyncio.create_task(self.telegram.send_telegram_message(f'{dt.isoformat()}, {txt}',self.live_data))
         #print(f'{dt.isoformat()}, {txt}')
 
@@ -129,55 +116,74 @@ class MyStrategy(bt.Strategy):
         try:
             # Ensure there is data available
             # بررسی حداقل داده‌های موردنیاز برای اندیکاتورها
-            if (len(self.data_klein) < self.params.ema_50 or
-                # not hasattr(self, 'ema200_gross') or 
-                 len(self.data_gross) < self.params.ema_200 or 
-                 #not hasattr(self, 'ema200_klein') or 
-                 len(self.data_klein) < self.params.ema_200):
+            if (len(self.data) < self.params.ema_50 or
+                 len(self.data) < self.params.ema_200):
                 return
             
-            current_price = self.data_klein.close[self.index_klein]
-            current_datetime = self.data_klein.datetime.datetime(0)
+            current_price = self.data.close[self.index]
+            current_datetime = self.data.datetime.datetime(0)
             now= datetime.utcnow();
-            if current_datetime.strftime('%Y-%m-%d %H:%M') == '2025-07-18 20:45':
-                x=2
+           
             if self.live_data:
                 delay = now - current_datetime
 
                 if delay > self.max_delay:
                     return
                 else:
-                    print(f"run strategy at {current_datetime} for {self.Symbol}/{self.data_klein._name}")
+                    print(f"run strategy at {current_datetime} for {self.Symbol}/{self.data._name}")
 
             self.reason =""
             
            
             entry_long_condition = (
-                self.has_stoch_bullish_cross()
+                self.has_stoch_bullish_cross() and self.data.close[self.index] > self.ema200[self.index] and self.data.close[self.index] > self.ema50[self.index] and self.is_candel_green()
             )
 
             entry_short_condition = (
-                self.has_stoch_bearish_cross()
+                self.has_stoch_bearish_cross() and self.data.close[self.index] < self.ema200[self.index] and self.data.close[self.index] < self.ema50[self.index] and self.is_candel_red()
             )
             
             # --- Handle Entries ---
             if entry_long_condition:
-                self.log(f'BUY CREATE, {self.dataclose[self.index_klein]:.2f}')
+                if self.Symbol == 'BTCUSDT':
+                    sl = self.Lowest_low[self.index] -100
+                if self.Symbol == 'ETHUSDT':
+                    sl = self.Lowest_low[self.index] - 5
+                if self.Symbol == 'SOLUSDT':
+                    sl = self.Lowest_low[self.index] - 0.1
+
+                size = (10*self.data.close[self.index])/(self.data.close[self.index]-sl)
+                self.log(f'{self.Symbol}: LONG,Entry= {self.dataclose[self.index]:.2f}, Size= {size:.2f}, SL= {sl:.2f}')
                 
             elif entry_short_condition:
-                self.log(f'SELL CREATE, {self.dataclose[self.index_klein]:.2f}')
+                if self.Symbol == 'BTCUSDT':
+                    sl = self.highest_high[self.index] + 100
+                if self.Symbol == 'ETHUSDT':
+                    sl = self.highest_high[self.index] + 5
+                if self.Symbol == 'SOLUSDT':
+                    sl = self.highest_high[self.index] + 0.1
+
+                size = (10*self.data.close[self.index])/(sl -self.data.close[self.index])
+                self.log(f' {self.Symbol}: SHORT,Entry= {self.dataclose[self.index]:.2f},  Size= {size:.2f}, SL= {sl:.2f}')
+
+
 
            
         except Exception as e:
             print(f"❌ Error in next() method: {e}")
 
-
+    def is_candel_red(self):
+        return self.data.close[self.index] < self.data.open[self.index]
+    
+    def is_candel_green(self):
+        return self.data.close[self.index] > self.data.open[self.index]
+    
     def has_stoch_bullish_cross(self):
         
-        k_prev = self.stoch_klein.percK[self.index_klein-1]
-        d_prev = self.stoch_klein.percD[self.index_klein-1]
-        k_curr = self.stoch_klein.percK[self.index_klein ]
-        d_curr = self.stoch_klein.percD[self.index_klein]
+        k_prev = self.stoch.percK[self.index-1]
+        d_prev = self.stoch.percD[self.index-1]
+        k_curr = self.stoch.percK[self.index ]
+        d_curr = self.stoch.percD[self.index]
 
         # کراس رو به بالا: قبلاً K < D بوده، الان K > D شده
         return k_prev < d_prev and k_curr >= d_curr and k_prev <20 and d_prev < 20
@@ -185,10 +191,10 @@ class MyStrategy(bt.Strategy):
         
     def has_stoch_bearish_cross(self):
 
-        k_prev = self.stoch_klein.percK[self.index_klein-1]
-        d_prev = self.stoch_klein.percD[self.index_klein-1]
-        k_curr = self.stoch_klein.percK[self.index_klein ]
-        d_curr = self.stoch_klein.percD[self.index_klein]
+        k_prev = self.stoch.percK[self.index-1]
+        d_prev = self.stoch.percD[self.index-1]
+        k_curr = self.stoch.percK[self.index ]
+        d_curr = self.stoch.percD[self.index]
 
             # کراس رو به بالا: قبلاً K < D بوده، الان K > D شده
         return k_prev > d_prev and k_curr <= d_curr and k_prev > 80 and d_prev > 80
