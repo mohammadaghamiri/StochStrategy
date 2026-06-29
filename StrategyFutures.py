@@ -21,8 +21,8 @@ class MyStrategy(bt.Strategy):
         ('macd_slow_exit', 13),
         ('macd_signal_exit', 4),
         ('stoch_k', 14),
-        ('stoch_d', 3),
-        ("stoch_slowing", 3),
+        ('stoch_d', 5),
+        ("stoch_slowing", 5),
         ('stoch_1h_k', 11),
         ('stoch_overbought', 70),
         ('stoch_oversold', 30),
@@ -34,7 +34,8 @@ class MyStrategy(bt.Strategy):
         ('stop_loss_multiple', 0.5),
         ('box_lookback', 20),
         ('enable_direction', 0), # 0: Both, 1: Long, -1: Short
-
+        ('atr_period', 14),      # دوره استاندارد ATR
+        ('atr_multiplier', 1.0), # ضریب فاصله حد ضرر
     )
 
 
@@ -42,6 +43,11 @@ class MyStrategy(bt.Strategy):
     def __init__(self, telegram_client=None, live_data=False,Symbol=''):
         
         self.data = self.datas[0]        
+        self.Symbol = Symbol
+
+        self.ok = 0
+        self.nok = 0
+        self.active_trade = None  # {'type': 'long', 'entry': x, 'sl': x, 'tp': x}
 
          # 📌 تعریف اندیکاتورها
         self.ema9 = bt.indicators.EMA(self.data, period=self.params.ema_9)
@@ -60,15 +66,25 @@ class MyStrategy(bt.Strategy):
         )
         self.rsi = bt.indicators.RSI(self.data.close, period=14)
         self.histo = self.macd.macd - self.macd.signal
-        self.stoch = bt.indicators.Stochastic(
-            self.data,
-            period=self.params.stoch_k,
-            period_dfast=self.params.stoch_d,
-            period_dslow=self.params.stoch_slowing,
-            movav=bt.indicators.SMA
+        if self.Symbol == 'ETHUSDT':
+            self.stoch = bt.indicators.Stochastic(
+                self.data,
+                period=21,
+                period_dfast=7,
+                period_dslow=7,
+                movav=bt.indicators.SMA
 
-        )
-    
+            )
+        else:
+            self.stoch = bt.indicators.Stochastic(
+                self.data,
+                period=self.params.stoch_k,
+                period_dfast=self.params.stoch_d,
+                period_dslow=self.params.stoch_slowing,
+                movav=bt.indicators.SMA
+
+            )
+        self.atr = bt.indicators.ATR(self.data, period=self.p.atr_period)
         self.crossover_macd = bt.ind.CrossOver(self.macd.macd, self.macd.signal)
         self.crossover_macd_exit = bt.ind.CrossOver(self.macd_exit.macd, self.macd_exit.signal)
         #Ema Crossovers
@@ -84,7 +100,6 @@ class MyStrategy(bt.Strategy):
         self.last_signal_bar = -self.params.delay_bars  # آخرین سیگنال معتبر
         self.telegram = telegram_client  # ارسال پیام به تلگرام
         self.live_data = live_data
-        self.Symbol = Symbol
         if live_data:
             self.index = 0
         else:
@@ -108,8 +123,8 @@ class MyStrategy(bt.Strategy):
 
     def log(self, txt, dt=None):
         dt = dt or self.data.datetime.datetime(0)
-        asyncio.create_task(self.telegram.send_telegram_message(f'{dt.isoformat()}, {txt}',self.live_data))
-        #print(f'{dt.isoformat()}, {txt}')
+        #asyncio.create_task(self.telegram.send_telegram_message(f'{dt.isoformat()}, {txt}',self.live_data))
+        print(f'{dt.isoformat()}, {txt}')
 
    
     def next(self):
@@ -136,12 +151,27 @@ class MyStrategy(bt.Strategy):
             
            
             entry_long_condition = (
-                self.has_stoch_bullish_cross() and self.data.close[self.index] > self.ema200[self.index] and self.data.close[self.index] > self.ema50[self.index] and self.is_candel_green()
+                (self.has_stoch_bullish_cross() and 
+                 self.data.close[self.index] > self.ema200[self.index] and
+                   self.data.close[self.index] > self.ema50[self.index] and 
+                   self.data.open[self.index] > self.ema200[self.index] and
+                   self.data.open[self.index] > self.ema50[self.index] and 
+                   self.is_candel_green()
+                )
             )
 
             entry_short_condition = (
-                self.has_stoch_bearish_cross() and self.data.close[self.index] < self.ema200[self.index] and self.data.close[self.index] < self.ema50[self.index] and self.is_candel_red()
+                (self.has_stoch_bearish_cross() and
+                  self.data.close[self.index] < self.ema200[self.index] and
+                  self.data.close[self.index] < self.ema50[self.index] and
+                   self.data.open[self.index] < self.ema200[self.index] and
+                  self.data.open[self.index] < self.ema50[self.index] and
+                      self.is_candel_red()
+                )
             )
+            if self.active_trade:
+                self.check_trade_result()
+                return
             
             # --- Handle Entries ---
             if entry_long_condition:
@@ -151,9 +181,19 @@ class MyStrategy(bt.Strategy):
                     sl = self.Lowest_low[self.index] - 5
                 if self.Symbol == 'SOLUSDT':
                     sl = self.Lowest_low[self.index] - 0.1
+                if self.Symbol == 'BNBUSDT':
+                    sl = self.Lowest_low[self.index] - .05
+                #sl = (self.Lowest_low[self.index]- self.p.atr_multiplier * self.atr[0])
+                tp = self.data.close[self.index] + 2 * (self.data.close[self.index] - sl)
 
+                self.active_trade = {
+                    'type': 'long',
+                    'entry': self.data.close[self.index],
+                    'sl': sl,
+                    'tp': tp
+                }
                 size = (10*self.data.close[self.index])/(self.data.close[self.index]-sl)
-                self.log(f'{self.Symbol}: LONG,Entry= {self.dataclose[self.index]:.2f}, Size= {size:.2f}, SL= {sl:.2f}')
+                self.log(f'{self.Symbol}: LONG,Entry= {self.dataclose[self.index]:.2f}, Size= {size:.2f}, SL= {sl:.2f}, TP= {tp:.2f}')
                 
             elif entry_short_condition:
                 if self.Symbol == 'BTCUSDT':
@@ -162,9 +202,21 @@ class MyStrategy(bt.Strategy):
                     sl = self.highest_high[self.index] + 5
                 if self.Symbol == 'SOLUSDT':
                     sl = self.highest_high[self.index] + 0.1
+                if self.Symbol == 'BNBUSDT':
+                    sl = self.highest_high[self.index] + .05
+
+                #sl = (self.Lowest_low[self.index]+ self.p.atr_multiplier * self.atr[0])
+
+                tp = self.data.close[self.index] - 2 * (sl - self.data.close[self.index])
+                self.active_trade = {
+                    'type': 'short',
+                    'entry': self.data.close[self.index],
+                    'sl': sl,
+                    'tp': tp
+                }
 
                 size = (10*self.data.close[self.index])/(sl -self.data.close[self.index])
-                self.log(f' {self.Symbol}: SHORT,Entry= {self.dataclose[self.index]:.2f},  Size= {size:.2f}, SL= {sl:.2f}')
+                self.log(f' {self.Symbol}: SHORT,Entry= {self.dataclose[self.index]:.2f},  Size= {size:.2f}, SL= {sl:.2f}, TP= {tp:.2f}')
 
 
 
@@ -208,3 +260,39 @@ class MyStrategy(bt.Strategy):
         max_delay_seconds = int(base_seconds * multiplier)
         return timedelta(seconds=max_delay_seconds)
     
+    def check_trade_result(self):
+        if not self.active_trade:
+            return
+
+        high = self.data.high[self.index-1]
+        low = self.data.low[self.index-1]
+        trade = self.active_trade
+
+        if trade['type'] == 'long':
+            if low <= trade['sl']:
+                self.nok += 1
+                self.log(f'❌ LONG NOK | Total: OK={self.ok} NOK={self.nok}')
+                self.active_trade = None
+            elif high >= trade['tp']:
+                self.ok += 1
+                self.log(f'✅ LONG OK  | Total: OK={self.ok} NOK={self.nok}')
+                self.active_trade = None
+
+        elif trade['type'] == 'short':
+            if high >= trade['sl']:
+                self.nok += 1
+                self.log(f'❌ SHORT NOK | Total: OK={self.ok} NOK={self.nok}')
+                self.active_trade = None
+            elif low <= trade['tp']:
+                self.ok += 1
+                self.log(f'✅ SHORT OK  | Total: OK={self.ok} NOK={self.nok}')
+                self.active_trade = None
+
+    def stop(self):
+        total = self.ok + self.nok
+        winrate = (self.ok / total * 100) if total > 0 else 0
+        print(f"\n📊 {self.Symbol} Results:")
+        print(f"   ✅ OK      : {self.ok}")
+        print(f"   ❌ NOK     : {self.nok}")
+        print(f"   📈 WinRate : {winrate:.1f}%")
+

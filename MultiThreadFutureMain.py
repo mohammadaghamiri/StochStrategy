@@ -4,15 +4,19 @@ import os
 
 
 
-symbols = ['BTCUSDT','ETHUSDT','SOLUSDT']
-#symbols = ['ETHUSDT']
-timeFrame =['1h']
+#symbols = ['BTCUSDT','ETHUSDT','SOLUSDT']
+symbols = ['BNBUSDT']
+timeFrame =['15m']
 
 async def main():
     tasks = []
-    for symbol in symbols:
-        for timeframe in timeFrame:
-            tasks.append(asyncio.create_task(run_strategy_for_symbol(symbol,timeframe)))
+    tasks.append(asyncio.create_task(run_strategy_for_symbol('BTCUSDT','1h')))
+    tasks.append(asyncio.create_task(run_strategy_for_symbol('ETHUSDT','15m')))
+    tasks.append(asyncio.create_task(run_strategy_for_symbol('SOLUSDT','15m')))
+
+   # for symbol in symbols:
+    #    for timeframe in timeFrame:
+     #       tasks.append(asyncio.create_task(run_strategy_for_symbol(symbol,timeframe)))
     await asyncio.gather(*tasks)
 
 if __name__ == "__main__":

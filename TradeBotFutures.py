@@ -19,13 +19,13 @@ async def run_strategy_for_symbol(symbol,time):
 
         data_queue = asyncio.Queue()
 
-        df = HistoricalData.fetch_historical_data(symbol, time, 1500)
+        df = HistoricalData.fetch_historical_data(symbol, time, 8760)
 
         if df.empty:
             print(f"❌ No historical data for {symbol}")
             return
 
-        await HistoricalData.ensure_data_is_up_to_date(symbol_ccxt, time, df)
+        df = await HistoricalData.ensure_data_is_up_to_date(symbol_ccxt, time, df)
 
         # WebSocket tasks
         asyncio.create_task(webSocket.binance_websocket(symbol.lower(), time, data_queue))
@@ -37,11 +37,27 @@ async def run_strategy_for_symbol(symbol,time):
         data_feed = bt.feeds.PandasData(dataname=df)
 
         cerebro.adddata(data_feed, name=time)
-       
+        cerebro.addanalyzer(bt.analyzers.TradeAnalyzer, _name='trades')
+
         
         print(f"🚀 Running initial backtest for {symbol}...")
-        cerebro.run()
-        current_cash = cerebro.broker.get_cash()
+      
+        results = cerebro.run()
+
+        # آمار بگیر:
+        strat = results[0]
+        trades = strat.analyzers.trades.get_analysis()
+
+        total   = trades.get('total', {}).get('closed', 0)
+        won     = trades.get('won', {}).get('total', 0)
+        lost    = trades.get('lost', {}).get('total', 0)
+        winrate = (won / total * 100) if total > 0 else 0
+
+        print(f"📊 {symbol} Backtest Results:")
+        print(f"   Total Trades : {total}")
+        print(f"   ✅ Won       : {won}")
+        print(f"   ❌ Lost      : {lost}")
+        print(f"   🎯 Win Rate  : {winrate:.1f}%")
 
         timeout = get_timeout(time)
 
@@ -64,7 +80,7 @@ async def run_strategy_for_symbol(symbol,time):
                             new_row = pd.DataFrame([new_data], columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
                             new_row['timestamp'] = pd.to_datetime(new_row['timestamp'], unit='ms')
                             new_row.set_index('timestamp', inplace=True)
-                            df = pd.concat([df, new_row]).tail(400)
+                            df = pd.concat([df, new_row]).tail(500)
                             updated = True
 
                 for task in pending:
@@ -90,7 +106,9 @@ async def run_strategy_for_symbol(symbol,time):
                 print(f"❌ Error in main loop for {symbol}: {e}")
 
     except Exception as e:
-        print(f"❌ Critical error: {e}")          
+        import traceback
+        print(f"❌ Critical error: {e}")
+        print(traceback.format_exc())   
 
 
 def get_timeout(timeframe_str):
