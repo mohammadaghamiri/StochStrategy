@@ -115,3 +115,36 @@ def get_timeout(timeframe_str):
     count = int(timeframe_str[:-1])
     return count * tf_map[unit] + 60  # یک دقیقه بافر
 
+async def run_old_period_backtest(symbol, timeframe, years_ago,total_candles=8760, old_period_candles=8760):
+    """
+    تست استراتژی روی دوره قدیمی‌تر که قبلاً ندیدیش
+    total_candles: کل کندل‌هایی که می‌گیره (مثلاً 17520 = 2 سال)
+    old_period_candles: چند تا از اول، به عنوان دوره قدیمی جدا میشه (مثلاً 8760 = 1 سال)
+    """
+    try:
+
+        print(f"\n{'='*50}")
+        print(f"🔍 Old Period Backtest for {symbol}")
+        print(f"{'='*50}\n")
+
+        df = HistoricalData.fetch_historical_data(symbol, timeframe, total_candles* years_ago)
+        if df.empty:
+            print(f"❌ No historical data for {symbol}")
+            return
+
+        old_df = df.iloc[:old_period_candles].copy()
+        print(f"📅 Old period range: {old_df.index[0]} → {old_df.index[-1]}")
+        print(f"📊 Old period candles: {len(old_df)}\n")
+
+        cerebro = bt.Cerebro()
+        cerebro.addstrategy(MyStrategy, telegram_client=None, live_data=False, Symbol=symbol)
+
+
+        data_feed = bt.feeds.PandasData(dataname=old_df)
+        cerebro.adddata(data_feed, name=timeframe)
+        cerebro.run()
+
+    except Exception as e:
+        import traceback
+        print(f"❌ Critical error: {e}")
+        print(traceback.format_exc())   

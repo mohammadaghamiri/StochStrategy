@@ -21,8 +21,8 @@ class MyStrategy(bt.Strategy):
         ('macd_slow_exit', 13),
         ('macd_signal_exit', 4),
         ('stoch_k', 14),
-        ('stoch_d', 5),
-        ("stoch_slowing", 5),
+        ('stoch_d', 3),
+        ("stoch_slowing", 3),
         ('stoch_1h_k', 11),
         ('stoch_overbought', 70),
         ('stoch_oversold', 30),
@@ -54,6 +54,7 @@ class MyStrategy(bt.Strategy):
         self.ema20 = bt.indicators.EMA(self.data,period=self.params.ema_20)
         self.ema50 = bt.indicators.EMA(self.data,period=self.params.ema_50)
         self.ema200 = bt.indicators.EMA(self.data,period=self.params.ema_200)
+        self.sma100 = bt.ind.SMA(self.data, period=100)
         self.macd = bt.indicators.MACD(
             period_me1=self.params.macd_fast,
             period_me2=self.params.macd_slow,
@@ -66,24 +67,15 @@ class MyStrategy(bt.Strategy):
         )
         self.rsi = bt.indicators.RSI(self.data.close, period=14)
         self.histo = self.macd.macd - self.macd.signal
-        if self.Symbol == 'ETHUSDT':
-            self.stoch = bt.indicators.Stochastic(
-                self.data,
-                period=21,
-                period_dfast=7,
-                period_dslow=7,
-                movav=bt.indicators.SMA
 
-            )
-        else:
-            self.stoch = bt.indicators.Stochastic(
-                self.data,
-                period=self.params.stoch_k,
-                period_dfast=self.params.stoch_d,
-                period_dslow=self.params.stoch_slowing,
-                movav=bt.indicators.SMA
+        self.stoch = bt.indicators.Stochastic(
+            self.data,
+            period=self.params.stoch_k,
+            period_dfast=self.params.stoch_d,
+            period_dslow=self.params.stoch_slowing,
+            movav=bt.indicators.SMA
 
-            )
+        )
         self.atr = bt.indicators.ATR(self.data, period=self.p.atr_period)
         self.crossover_macd = bt.ind.CrossOver(self.macd.macd, self.macd.signal)
         self.crossover_macd_exit = bt.ind.CrossOver(self.macd_exit.macd, self.macd_exit.signal)
@@ -94,8 +86,9 @@ class MyStrategy(bt.Strategy):
         self.crossover_ema2050 = bt.ind.CrossOver(self.ema20,self.ema50)
         self.crossover_ema20200 = bt.ind.CrossOver(self.ema20,self.ema200)
 
-        self.Lowest_low = bt.indicators.Lowest(self.data.low, period = 5)
-        self.highest_high = bt.indicators.Highest(self.data.high, period = 5)
+        self.Lowest_low = bt.indicators.Lowest(self.data.low, period = 1)
+        self.highest_high = bt.indicators.Highest(self.data.high, period = 1)
+        self.adx = bt.indicators.ADX(self.data, period=self.params.di_length)
 
         self.last_signal_bar = -self.params.delay_bars  # آخرین سیگنال معتبر
         self.telegram = telegram_client  # ارسال پیام به تلگرام
@@ -153,23 +146,27 @@ class MyStrategy(bt.Strategy):
             
            
             entry_long_condition = (
-                (self.has_stoch_bullish_cross() and 
-                 self.data.close[self.index] > self.ema200[self.index] and
-                   self.data.close[self.index] > self.ema50[self.index] and 
-                   self.data.open[self.index] > self.ema200[self.index] and
-                   self.data.open[self.index] > self.ema50[self.index] and 
-                   self.is_candel_green()
-                )
+                self.crossover_ema920[self.index-1] >0 and self.data.close[self.index] > self.sma100[self.index] and self.is_candel_red()
+                #(self.has_stoch_bullish_cross()  
+                 #and self.data.close[self.index] > self.ema200[self.index] and
+                   #self.data.close[self.index] > self.ema50[self.index]  
+                   #self.data.open[self.index] > self.ema200[self.index] and
+                   #self.data.open[self.index] > self.ema50[self.index] and 
+                 #  and self.is_candel_green()
+                 #  and self.adx[self.index] > 25
+               # )
             )
 
             entry_short_condition = (
-                (self.has_stoch_bearish_cross() and
-                  self.data.close[self.index] < self.ema200[self.index] and
-                  self.data.close[self.index] < self.ema50[self.index] and
-                   self.data.open[self.index] < self.ema200[self.index] and
-                  self.data.open[self.index] < self.ema50[self.index] and
-                      self.is_candel_red()
-                )
+                self.crossover_ema920[self.index-1] <0 and self.data.close[self.index] < self.sma100[self.index] and self.is_candel_green()
+                #(self.has_stoch_bearish_cross() 
+                  #and self.data.close[self.index] < self.ema200[self.index] and
+                  #self.data.close[self.index] < self.ema50[self.index] 
+                   #self.data.open[self.index] < self.ema200[self.index] and
+                  #self.data.open[self.index] < self.ema50[self.index] and
+                 #     and self.is_candel_red()
+                 #     and self.adx[self.index] > 25
+                #)
             )
             if self.active_trade:
                 self.check_trade_result()
@@ -178,7 +175,7 @@ class MyStrategy(bt.Strategy):
             # --- Handle Entries ---
             if entry_long_condition:
                 if self.Symbol == 'BTCUSDT':
-                    sl = self.Lowest_low[self.index] -100
+                    sl = self.Lowest_low[self.index] -50
                 if self.Symbol == 'ETHUSDT':
                     sl = self.Lowest_low[self.index] - 5
                 if self.Symbol == 'SOLUSDT':
@@ -199,7 +196,7 @@ class MyStrategy(bt.Strategy):
                 
             elif entry_short_condition:
                 if self.Symbol == 'BTCUSDT':
-                    sl = self.highest_high[self.index] + 100
+                    sl = self.highest_high[self.index] + 50
                 if self.Symbol == 'ETHUSDT':
                     sl = self.highest_high[self.index] + 5
                 if self.Symbol == 'SOLUSDT':
