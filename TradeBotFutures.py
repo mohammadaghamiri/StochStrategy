@@ -13,7 +13,7 @@ import nest_asyncio
 async def run_strategy_for_symbol(symbol,time):
     try:
         teleg = Telegram()
-        await teleg.send_telegram_message(f"🚀 Bot started for {symbol}",live_data=True)
+        await teleg.send_telegram_message(f"🚀 Bot started for {symbol}",live_data=False)
 
         symbol_ccxt = symbol.replace("USDC", "/USDC:USDC").replace("USDT", "/USDT:USDT")
 
@@ -48,17 +48,6 @@ async def run_strategy_for_symbol(symbol,time):
         strat = results[0]
         trades = strat.analyzers.trades.get_analysis()
 
-        total   = trades.get('total', {}).get('closed', 0)
-        won     = trades.get('won', {}).get('total', 0)
-        lost    = trades.get('lost', {}).get('total', 0)
-        winrate = (won / total * 100) if total > 0 else 0
-
-        print(f"📊 {symbol} Backtest Results:")
-        print(f"   Total Trades : {total}")
-        print(f"   ✅ Won       : {won}")
-        print(f"   ❌ Lost      : {lost}")
-        print(f"   🎯 Win Rate  : {winrate:.1f}%")
-
         timeout = get_timeout(time)
 
 
@@ -80,7 +69,7 @@ async def run_strategy_for_symbol(symbol,time):
                             new_row = pd.DataFrame([new_data], columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
                             new_row['timestamp'] = pd.to_datetime(new_row['timestamp'], unit='ms')
                             new_row.set_index('timestamp', inplace=True)
-                            df = pd.concat([df, new_row]).tail(500)
+                            #df = pd.concat([df, new_row]).tail(500)
                             updated = True
 
                 for task in pending:
@@ -92,8 +81,9 @@ async def run_strategy_for_symbol(symbol,time):
                 if updated:
                     print(df.tail(5))
                     cerebro = bt.Cerebro()
-                    cerebro.addstrategy(MyStrategy, telegram_client=teleg, live_data=True, Symbol=symbol)
-
+                    futures_data = HistoricalData.fetch_historical_data(symbol, time, 1)
+                    cerebro.addstrategy(MyStrategy, telegram_client=teleg, live_data=True, Symbol=symbol,futures_data=futures_data)
+                    df = pd.concat([df, futures_data]).tail(500)
                     data_feed = bt.feeds.PandasData(dataname=df)
 
                     cerebro.adddata(data_feed, name=time)

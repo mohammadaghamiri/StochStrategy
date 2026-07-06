@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime, timedelta
 import pandas as pd
 import math # Import math module for math.nan
+import ccxt
 
 
 import numpy as np
@@ -40,10 +41,11 @@ class MyStrategy(bt.Strategy):
 
 
     
-    def __init__(self, telegram_client=None, live_data=False,Symbol=''):
+    def __init__(self, telegram_client=None, live_data=False,Symbol='', futures_data=None):
         
         self.data = self.datas[0]        
         self.Symbol = Symbol
+        self.futures_data = futures_data
 
         self.ok = 0
         self.nok = 0
@@ -54,7 +56,7 @@ class MyStrategy(bt.Strategy):
         self.ema20 = bt.indicators.EMA(self.data,period=self.params.ema_20)
         self.ema50 = bt.indicators.EMA(self.data,period=self.params.ema_50)
         self.ema200 = bt.indicators.EMA(self.data,period=self.params.ema_200)
-        self.sma100 = bt.ind.SMA(self.data, period=100)
+        self.sma50 = bt.ind.SMA(self.data, period=50)
         self.macd = bt.indicators.MACD(
             period_me1=self.params.macd_fast,
             period_me2=self.params.macd_slow,
@@ -89,7 +91,8 @@ class MyStrategy(bt.Strategy):
         self.Lowest_low = bt.indicators.Lowest(self.data.low, period = 1)
         self.highest_high = bt.indicators.Highest(self.data.high, period = 1)
         self.adx = bt.indicators.ADX(self.data, period=self.params.di_length)
-
+        self.recent_support = min(self.data.low.array[-50:])
+        self.recent_resistance = max(self.data.high.array[-50:])
         self.last_signal_bar = -self.params.delay_bars  # آخرین سیگنال معتبر
         self.telegram = telegram_client  # ارسال پیام به تلگرام
         self.live_data = live_data
@@ -105,6 +108,14 @@ class MyStrategy(bt.Strategy):
         self.dataclose = self.data.close
         self.datahigh = self.data.high
         self.datalow = self.data.low
+        if self.Symbol == 'BTCUSDT':
+            self.telorans =  10
+        if self.Symbol == 'ETHUSDT':
+            self.telorans = 1
+        if self.Symbol == 'SOLUSDT':
+            self.telorans =  0.01
+
+        
 
         self.order = None 
         self.current_entry_price = float('nan') 
@@ -143,79 +154,55 @@ class MyStrategy(bt.Strategy):
                     print(f"run strategy at {current_datetime} for {self.Symbol}/{self.data._name}")
 
             self.reason =""
-            
-           
+              
             entry_long_condition = (
-                self.crossover_ema920[self.index-1] >0 and self.data.close[self.index] > self.sma100[self.index] and self.is_candel_red()
-                #(self.has_stoch_bullish_cross()  
-                 #and self.data.close[self.index] > self.ema200[self.index] and
-                   #self.data.close[self.index] > self.ema50[self.index]  
-                   #self.data.open[self.index] > self.ema200[self.index] and
-                   #self.data.open[self.index] > self.ema50[self.index] and 
-                 #  and self.is_candel_green()
-                 #  and self.adx[self.index] > 25
-               # )
+                self.buy_poolback()
+                #self.new_buy() 
             )
 
             entry_short_condition = (
-                self.crossover_ema920[self.index-1] <0 and self.data.close[self.index] < self.sma100[self.index] and self.is_candel_green()
-                #(self.has_stoch_bearish_cross() 
-                  #and self.data.close[self.index] < self.ema200[self.index] and
-                  #self.data.close[self.index] < self.ema50[self.index] 
-                   #self.data.open[self.index] < self.ema200[self.index] and
-                  #self.data.open[self.index] < self.ema50[self.index] and
-                 #     and self.is_candel_red()
-                 #     and self.adx[self.index] > 25
-                #)
+                self.sell_pullback() 
+               #( self.new_sell())
+                
             )
             if self.active_trade:
                 self.check_trade_result()
                 return
             
             # --- Handle Entries ---
-            if entry_long_condition:
-                if self.Symbol == 'BTCUSDT':
-                    sl = self.Lowest_low[self.index] -50
-                if self.Symbol == 'ETHUSDT':
-                    sl = self.Lowest_low[self.index] - 5
-                if self.Symbol == 'SOLUSDT':
-                    sl = self.Lowest_low[self.index] - 0.1
-                if self.Symbol == 'BNBUSDT':
-                    sl = self.Lowest_low[self.index] - .05
-                #sl = (self.Lowest_low[self.index]- self.p.atr_multiplier * self.atr[0])
-                tp = self.data.close[self.index] + 2 * (self.data.close[self.index] - sl)
+            
+            if entry_long_condition:            
+                sl = self.Lowest_low[self.index]
+                close = self.data.close[self.index]
+                    
+                sl = sl -self.telorans
+                tp = close+ 2 * (close - sl)
 
                 self.active_trade = {
                     'type': 'long',
-                    'entry': self.data.close[self.index],
+                    'entry': close,
                     'sl': sl,
                     'tp': tp
                 }
-                size = (10*self.data.close[self.index])/(self.data.close[self.index]-sl)
-                self.log(f'{self.Symbol}: LONG,Entry= {self.dataclose[self.index]:.2f}, Size= {size:.2f}, SL= {sl:.2f}, TP= {tp:.2f}')
+                size = (9*close)/(close-sl)
+                self.log(f'{self.Symbol}: LONG,Entry= {close:.2f}, Size= {size:.2f}, SL= {sl:.2f}, TP= {tp:.2f}')
                 
             elif entry_short_condition:
-                if self.Symbol == 'BTCUSDT':
-                    sl = self.highest_high[self.index] + 50
-                if self.Symbol == 'ETHUSDT':
-                    sl = self.highest_high[self.index] + 5
-                if self.Symbol == 'SOLUSDT':
-                    sl = self.highest_high[self.index] + 0.1
-                if self.Symbol == 'BNBUSDT':
-                    sl = self.highest_high[self.index] + .05
 
-                #sl = (self.Lowest_low[self.index]+ self.p.atr_multiplier * self.atr[0])
+                sl =self.highest_high[self.index]
+                close = self.data.close[self.index]
 
-                tp = self.data.close[self.index] - 2 * (sl - self.data.close[self.index])
+                sl = sl + self.telorans
+                tp = close - 2 * (sl - close)
                 self.active_trade = {
                     'type': 'short',
-                    'entry': self.data.close[self.index],
+                    'entry': close,
                     'sl': sl,
                     'tp': tp
                 }
 
-                size = (10*self.data.close[self.index])/(sl -self.data.close[self.index])
-                self.log(f' {self.Symbol}: SHORT,Entry= {self.dataclose[self.index]:.2f},  Size= {size:.2f}, SL= {sl:.2f}, TP= {tp:.2f}')
+                size = (10*close)/(sl -close)
+                self.log(f' {self.Symbol}: SHORT,Entry= {close:.2f},  Size= {size:.2f}, SL= {sl:.2f}, TP= {tp:.2f}')
 
 
 
@@ -223,32 +210,81 @@ class MyStrategy(bt.Strategy):
         except Exception as e:
             print(f"❌ Error in next() method: {e}")
 
-    def is_candel_red(self):
-        return self.data.close[self.index] < self.data.open[self.index]
+    def is_candel_red(self,i):
+        return self.data.close[i] < self.data.open[i]
     
-    def is_candel_green(self):
-        return self.data.close[self.index] > self.data.open[self.index]
+    def is_candel_green(self,i):
+        return self.data.close[i] > self.data.open[i]
+
+    def is_stable_uptrend(self): 
+        return(
+            self.ema9[self.index-1] > self.ema20[self.index-1] and
+            self.ema9[self.index-2] > self.ema20[self.index-2] and
+            self.ema9[self.index-3] > self.ema20[self.index-3] and
+            self.ema9[self.index-4] > self.ema20[self.index-4] and
+            self.ema9[self.index-5] > self.ema20[self.index-5] and
+            self.ema9[self.index-6] > self.ema20[self.index-6] and
+            self.ema9[self.index-7] > self.ema20[self.index-7]
+        )
+    def is_before_Cross_up(self):
+        return (self.crossover_ema920[self.index-1] >0 
+                or self.crossover_ema920[self.index-2] >0
+                or self.crossover_ema920[self.index-3] >0
+                or self.crossover_ema920[self.index-4] >0
+                or self.crossover_ema920[self.index-5] >0
+                #or self.crossover_ema920[self.index-6] >0
+                #or self.crossover_ema920[self.index-7] >0
+        )
     
-    def has_stoch_bullish_cross(self):
-        
-        k_prev = self.stoch.percK[self.index-1]
-        d_prev = self.stoch.percD[self.index-1]
-        k_curr = self.stoch.percK[self.index ]
-        d_curr = self.stoch.percD[self.index]
+    def buy_poolback(self):
+        return  (
+                self.crossover_ema920[self.index-1] >0 
+                 and self.data.close[self.index] > self.sma50[self.index] 
+                 and self.is_candel_red(self.index)
+               
+        )
 
-        # کراس رو به بالا: قبلاً K < D بوده، الان K > D شده
-        return k_prev < d_prev and k_curr >= d_curr and k_prev <20 and d_prev < 20
+    def sell_pullback(self):
+        return (
+                self.crossover_ema920[self.index-1] <0 
+                 and self.data.close[self.index] < self.sma50[self.index] 
+                 and self.is_candel_green(self.index)
+        )
 
-        
-    def has_stoch_bearish_cross(self):
+    def new_buy(self):
+        return(
+                self.is_stable_uptrend() and
+                self.ema20[self.index] > self.ema50[self.index] and
+                self.ema50[self.index-1] < self.ema50[self.index] and
+                self.ema50[self.index] >self.sma50[self.index] and
 
-        k_prev = self.stoch.percK[self.index-1]
-        d_prev = self.stoch.percD[self.index-1]
-        k_curr = self.stoch.percK[self.index ]
-        d_curr = self.stoch.percD[self.index]
+                self.is_candel_green(self.index) and
+                self.data.open[self.index] > self.ema20[self.index] and
 
-            # کراس رو به بالا: قبلاً K < D بوده، الان K > D شده
-        return k_prev > d_prev and k_curr <= d_curr and k_prev > 80 and d_prev > 80
+                self.is_candel_red(self.index-1) and
+                self.data.low[self.index-1] <= self.ema20[self.index-1] + self.telorans  and
+
+                self.is_candel_red(self.index-2) and
+                self.data.close[self.index-2] > self.ema20[self.index] 
+
+                
+            )
+
+    def new_sell(self) :
+        return(
+                self.ema20[self.index] < self.ema50[self.index] and
+                self.ema50[self.index-1] > self.ema50[self.index] and
+                self.ema50[self.index] < self.sma50[self.index] and
+
+                self.is_candel_red(self.index) and
+                self.data.open[self.index] < self.ema20[self.index] and
+
+                self.is_candel_green(self.index-1) and
+                self.data.high[self.index-1] >= self.ema20[self.index-1] - self.telorans and
+
+                self.is_candel_green(self.index-2) and
+                self.data.close[self.index-2] < self.ema20[self.index] 
+            )
 
 
     def get_max_delay(self,timeframe_str,multiplier: float = 1.3) -> timedelta:
@@ -294,4 +330,3 @@ class MyStrategy(bt.Strategy):
         print(f"   ✅ OK      : {self.ok}")
         print(f"   ❌ NOK     : {self.nok}")
         print(f"   📈 WinRate : {winrate:.1f}%")
-

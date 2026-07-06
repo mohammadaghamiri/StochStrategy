@@ -7,7 +7,7 @@ import aiohttp
 def fetch_historical_data(symbol, timeframe, limit=1500):
     try:
         exchange = ccxt.binance({
-            'options': {'defaultType': 'spot'}
+            'options': {'defaultType': 'future'}
         })
         
         all_ohlcv = []
@@ -92,3 +92,18 @@ def _timeframe_to_ms(timeframe):
         '1d':  86_400_000
     }
     return mapping.get(timeframe, 3_600_000)
+
+@staticmethod
+def fetch_futures_current_candle( symbol, timeframe):
+    """آخرین کندل futures رو بگیر"""
+    exchange = ccxt.binance({'options': {'defaultType': 'future'}})
+    
+    ohlcv = exchange.fetch_ohlcv(symbol, timeframe, limit=1)
+    # ohlcv: [timestamp, open, high, low, close, volume]
+    
+    return {
+        'open': ohlcv[0][1],
+        'high': ohlcv[0][2],
+        'low': ohlcv[0][3],
+        'close': ohlcv[0][4]
+    }
