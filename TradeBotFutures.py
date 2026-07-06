@@ -49,10 +49,11 @@ async def run_strategy_for_symbol(symbol,time):
         trades = strat.analyzers.trades.get_analysis()
 
         timeout = get_timeout(time)
-
-
+        first = True
+        print(df.tail(5))
         while True:
             try:
+                
                 updated = False
                 task1 = asyncio.create_task(data_queue.get())
                 done, pending = await asyncio.wait(
@@ -79,14 +80,20 @@ async def run_strategy_for_symbol(symbol,time):
                 #    print(f"🔄 {symbol} waiting for new data...")
 
                 if updated:
-                    print(df.tail(5))
                     cerebro = bt.Cerebro()
-                    futures_data = HistoricalData.fetch_historical_data(symbol, time, 1)
-                    cerebro.addstrategy(MyStrategy, telegram_client=teleg, live_data=True, Symbol=symbol,futures_data=futures_data)
+                    if first:
+                        #df = df.iloc[:-1]
+                        futures_data = HistoricalData.fetch_historical_data(symbol, time, 2,is_live=True)
+                    else:
+                        futures_data = HistoricalData.fetch_historical_data(symbol, time, 2,is_live=True)
+                    first = False
                     df = pd.concat([df, futures_data]).tail(500)
+
+                    cerebro.addstrategy(MyStrategy, telegram_client=teleg, live_data=True, Symbol=symbol,futures_data=futures_data)
                     data_feed = bt.feeds.PandasData(dataname=df)
 
                     cerebro.adddata(data_feed, name=time)
+                    print(df.tail(5))
 
                     cerebro.run()
 

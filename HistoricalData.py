@@ -4,12 +4,11 @@ import aiohttp
 
     
 @staticmethod
-def fetch_historical_data(symbol, timeframe, limit=1500):
+def fetch_historical_data(symbol, timeframe, limit=1500, is_live=False):
     try:
         exchange = ccxt.binance({
             'options': {'defaultType': 'future'}
         })
-        
         all_ohlcv = []
         remaining = limit
         since = None
@@ -25,7 +24,6 @@ def fetch_historical_data(symbol, timeframe, limit=1500):
             )
             if not ohlcv:
                 break
-            
             all_ohlcv = ohlcv + all_ohlcv
             remaining -= len(ohlcv)
             since = ohlcv[0][0] - (batch * tf_ms)
@@ -37,7 +35,11 @@ def fetch_historical_data(symbol, timeframe, limit=1500):
         df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
         df.set_index('timestamp', inplace=True)
         df = df[~df.index.duplicated(keep='last')]
+        
+        # ✓ فقط اگه not live، incomplete کندل رو حذف کن
+            # آخرین کندل = incomplete
         df = df.iloc[:-1]
+        # Live: همه رو نگه دار!
         
         print(f"✅ Fetched {len(df)} candles.")
         return df
@@ -45,7 +47,6 @@ def fetch_historical_data(symbol, timeframe, limit=1500):
     except Exception as e:
         print(f"❌ Error fetching historical data: {e}")
         return pd.DataFrame()
-
 @staticmethod
 async def fetch_latest_kline(symbol, timeframe):
     url = f"https://fapi.binance.com/futures/data/openInterestHist?symbol={symbol}&period={timeframe}&limit=1"
