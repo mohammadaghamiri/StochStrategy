@@ -1,332 +1,206 @@
-import backtrader as bt
 import asyncio
+import csv
+import os
 from datetime import datetime, timedelta
-import pandas as pd
-import math # Import math module for math.nan
-import ccxt
+
+import backtrader as bt
 
 
-import numpy as np
-
-# Define the trading strategy
 class MyStrategy(bt.Strategy):
+    """
+    4h trend following, LONG only.
+
+      Signal : close > highest high of the previous `entry_n` candles
+      Entry  : MARKET right after the signal candle closes (backtest: next candle open)
+      Stop   : initial = entry - stop_atr * ATR(atr_n, simple average)
+      Exit   : trailing stop = lowest low of last `exit_n` candles, never lowered. No take profit.
+
+    Live mode: a new Cerebro is created on every new candle, so the class keeps no state between runs.
+    It replays the whole feed every time (deterministic) and only sends Telegram messages / writes CSV
+    rows for events on the newest CLOSED candle. Give it enough history (>= 1000 candles).
+
+    CSV (live only): one row per event (signal, trail, exit) appended to `csv_path`.
+    The last 3 columns (my_fill, my_exit, my_notes) are empty on purpose: fill them by hand.
+    """
+
     params = (
-        ('ema_9', 9),
-        ('ema_20', 20),
-        ('ema_50', 50),
-        ('ema_200', 200),
-        ('macd_fast', 6),
-        ('macd_slow', 19),
-        ('macd_signal', 4),
-        ('macd_fast_exit', 5),
-        ('macd_slow_exit', 13),
-        ('macd_signal_exit', 4),
-        ('stoch_k', 14),
-        ('stoch_d', 3),
-        ("stoch_slowing", 3),
-        ('stoch_1h_k', 11),
-        ('stoch_overbought', 70),
-        ('stoch_oversold', 30),
-        ('risk_reward', 2.0),  # مقدار ثابت (۲ یا ۳ برابر استاپ)
-        ('delay_bars', 1),  # تاخیر برای ورود به معامله
-        ('timeframe_seconds', 3600), # پیش فرض 1 ساعت
-        ('di_length', 14),      
-        ('profit_target_multiple', 1.0),
-        ('stop_loss_multiple', 0.5),
-        ('box_lookback', 20),
-        ('enable_direction', 0), # 0: Both, 1: Long, -1: Short
-        ('atr_period', 14),      # دوره استاندارد ATR
-        ('atr_multiplier', 1.0), # ضریب فاصله حد ضرر
+        ('entry_n', 55),
+        ('exit_n', 20),
+        ('atr_n', 20),
+        ('stop_atr', 3.0),
+        ('risk_usd', 5.0),         # money you accept to lose per trade
+        ('capital', 230.0),        # used only for the "notional > capital" warning
+        ('min_notional', 20.0),    # generic warning, check the real min notional per coin
+        ('cost_pct', 0.15),        # round trip fee + slippage, only used in backtest R
+        ('fresh_factor', 0.3),     # candle counts as "new" for up to 0.3 x timeframe after its close
+        ('verbose', False),        # backtest: print every entry/exit
+        ('csv_path', 'signals_log.csv'),
     )
 
+    CSV_COLUMNS = ['logged_at_utc', 'candle_open_utc', 'symbol', 'event', 'price', 'stop',
+                   'stop_dist', 'qty', 'notional', 'risk_usd', 'r', 'bars', 'entry_virtual',
+                   'my_fill', 'my_exit', 'my_notes']
 
-    
-    def __init__(self, telegram_client=None, live_data=False,Symbol='', futures_data=None):
-        
-        self.data = self.datas[0]        
+    _sent = set()   # class level: survives the new strategy instance created on every live candle
+
+    def __init__(self, telegram_client=None, live_data=False, Symbol='', futures_data=None):
         self.Symbol = Symbol
-        self.futures_data = futures_data
-
-        self.ok = 0
-        self.nok = 0
-        self.active_trade = None  # {'type': 'long', 'entry': x, 'sl': x, 'tp': x}
-
-         # 📌 تعریف اندیکاتورها
-        self.ema9 = bt.indicators.EMA(self.data, period=self.params.ema_9)
-        self.ema20 = bt.indicators.EMA(self.data,period=self.params.ema_20)
-        self.ema50 = bt.indicators.EMA(self.data,period=self.params.ema_50)
-        self.ema200 = bt.indicators.EMA(self.data,period=self.params.ema_200)
-        self.sma50 = bt.ind.SMA(self.data, period=50)
-        self.macd = bt.indicators.MACD(
-            period_me1=self.params.macd_fast,
-            period_me2=self.params.macd_slow,
-            period_signal=self.params.macd_signal
-        )
-        self.macd_exit = bt.indicators.MACD(
-            period_me1=self.params.macd_fast_exit,
-            period_me2=self.params.macd_slow_exit,
-            period_signal=self.params.macd_signal_exit
-        )
-        self.rsi = bt.indicators.RSI(self.data.close, period=14)
-        self.histo = self.macd.macd - self.macd.signal
-
-        self.stoch = bt.indicators.Stochastic(
-            self.data,
-            period=self.params.stoch_k,
-            period_dfast=self.params.stoch_d,
-            period_dslow=self.params.stoch_slowing,
-            movav=bt.indicators.SMA
-
-        )
-        self.atr = bt.indicators.ATR(self.data, period=self.p.atr_period)
-        self.crossover_macd = bt.ind.CrossOver(self.macd.macd, self.macd.signal)
-        self.crossover_macd_exit = bt.ind.CrossOver(self.macd_exit.macd, self.macd_exit.signal)
-        #Ema Crossovers
-        self.crossover_ema920 = bt.ind.CrossOver(self.ema9,self.ema20)
-        self.crossover_ema950 = bt.ind.CrossOver(self.ema9,self.ema50)
-        self.crossover_ema9200 = bt.ind.CrossOver(self.ema9,self.ema200)
-        self.crossover_ema2050 = bt.ind.CrossOver(self.ema20,self.ema50)
-        self.crossover_ema20200 = bt.ind.CrossOver(self.ema20,self.ema200)
-
-        self.Lowest_low = bt.indicators.Lowest(self.data.low, period = 1)
-        self.highest_high = bt.indicators.Highest(self.data.high, period = 1)
-        self.adx = bt.indicators.ADX(self.data, period=self.params.di_length)
-        self.recent_support = min(self.data.low.array[-50:])
-        self.recent_resistance = max(self.data.high.array[-50:])
-        self.last_signal_bar = -self.params.delay_bars  # آخرین سیگنال معتبر
-        self.telegram = telegram_client  # ارسال پیام به تلگرام
+        self.telegram = telegram_client
         self.live_data = live_data
-        if live_data:
-            self.index = 0
-        else:
-            self.index = 0
+        self.futures_data = futures_data
+        self.tf = self.tf_to_timedelta(self.data._name)     # data name is the timeframe, e.g. '4h'
 
-        self.max_delay = self.get_max_delay(self.data._name,1.3)  # ← خروجی: timedelta(seconds=30)
-        self.reason = "empty"
+        d = self.data
+        self.atr = bt.ind.ATR(d, period=self.p.atr_n, movav=bt.ind.SMA)
+        self.hh_entry = bt.ind.Highest(d.high, period=self.p.entry_n)
+        self.ll_exit = bt.ind.Lowest(d.low, period=self.p.exit_n)
 
+        self.pos = None          # {'entry','risk','stop','bars'}
+        self.pending = False     # signal seen on previous candle, enter at this candle's open
+        self.r_list = []
 
-        self.dataclose = self.data.close
-        self.datahigh = self.data.high
-        self.datalow = self.data.low
-        if self.Symbol == 'BTCUSDT':
-            self.telorans =  10
-        if self.Symbol == 'ETHUSDT':
-            self.telorans = 1
-        if self.Symbol == 'SOLUSDT':
-            self.telorans =  0.01
-
-        
-
-        self.order = None 
-        self.current_entry_price = float('nan') 
-
-    def notify_trade(self, trade):
-        if not trade.isclosed:
-            return
-        #self.log(f'OPERATION PROFIT, GROSS {trade.pnl:.2f}, NET {trade.pnlcomm:.2f}')
-
-    def log(self, txt, dt=None):
-        dt = dt or self.data.datetime.datetime(0)
-        if self.live_data:
-            asyncio.create_task(self.telegram.send_telegram_message(f'{dt.isoformat()}, {txt}',self.live_data))
-        else:
-            print(f'{dt.isoformat()}, {txt}')
-
-   
-    def next(self):
-        try:
-            # Ensure there is data available
-            # بررسی حداقل داده‌های موردنیاز برای اندیکاتورها
-            if (len(self.data) < self.params.ema_50 or
-                 len(self.data) < self.params.ema_200):
-                return
-            
-            current_price = self.data.close[self.index]
-            current_datetime = self.data.datetime.datetime(0)
-            now= datetime.utcnow();
-           
-            if self.live_data:
-                delay = now - current_datetime
-
-                if delay > self.max_delay:
-                    return
-                else:
-                    print(f"run strategy at {current_datetime} for {self.Symbol}/{self.data._name}")
-
-            self.reason =""
-              
-            entry_long_condition = (
-                self.buy_poolback()
-                #self.new_buy() 
-            )
-
-            entry_short_condition = (
-                self.sell_pullback() 
-               #( self.new_sell())
-                
-            )
-            if self.active_trade:
-                self.check_trade_result()
-                return
-            
-            # --- Handle Entries ---
-            
-            if entry_long_condition:            
-                sl = self.Lowest_low[self.index]
-                close = self.data.close[self.index]
-                    
-                sl = sl -self.telorans
-                tp = close+ 2 * (close - sl)
-
-                self.active_trade = {
-                    'type': 'long',
-                    'entry': close,
-                    'sl': sl,
-                    'tp': tp
-                }
-                size = (9*close)/(close-sl)
-                self.log(f'{self.Symbol}: LONG,Entry= {close:.2f}, Size= {size:.2f}, SL= {sl:.2f}, TP= {tp:.2f}')
-                
-            elif entry_short_condition:
-
-                sl =self.highest_high[self.index]
-                close = self.data.close[self.index]
-
-                sl = sl + self.telorans
-                tp = close - 2 * (sl - close)
-                self.active_trade = {
-                    'type': 'short',
-                    'entry': close,
-                    'sl': sl,
-                    'tp': tp
-                }
-
-                size = (10*close)/(sl -close)
-                self.log(f' {self.Symbol}: SHORT,Entry= {close:.2f},  Size= {size:.2f}, SL= {sl:.2f}, TP= {tp:.2f}')
-
-
-
-           
-        except Exception as e:
-            print(f"❌ Error in next() method: {e}")
-
-    def is_candel_red(self,i):
-        return self.data.close[i] < self.data.open[i]
-    
-    def is_candel_green(self,i):
-        return self.data.close[i] > self.data.open[i]
-
-    def is_stable_uptrend(self): 
-        return(
-            self.ema9[self.index-1] > self.ema20[self.index-1] and
-            self.ema9[self.index-2] > self.ema20[self.index-2] and
-            self.ema9[self.index-3] > self.ema20[self.index-3] and
-            self.ema9[self.index-4] > self.ema20[self.index-4] and
-            self.ema9[self.index-5] > self.ema20[self.index-5] and
-            self.ema9[self.index-6] > self.ema20[self.index-6] and
-            self.ema9[self.index-7] > self.ema20[self.index-7]
-        )
-    def is_before_Cross_up(self):
-        return (self.crossover_ema920[self.index-1] >0 
-                or self.crossover_ema920[self.index-2] >0
-                or self.crossover_ema920[self.index-3] >0
-                or self.crossover_ema920[self.index-4] >0
-                or self.crossover_ema920[self.index-5] >0
-                #or self.crossover_ema920[self.index-6] >0
-                #or self.crossover_ema920[self.index-7] >0
-        )
-    
-    def buy_poolback(self):
-        return  (
-                self.crossover_ema920[self.index-1] >0 
-                 and self.data.close[self.index] > self.sma50[self.index] 
-                 and self.is_candel_red(self.index)
-               
-        )
-
-    def sell_pullback(self):
-        return (
-                self.crossover_ema920[self.index-1] <0 
-                 and self.data.close[self.index] < self.sma50[self.index] 
-                 and self.is_candel_green(self.index)
-        )
-
-    def new_buy(self):
-        return(
-                self.is_stable_uptrend() and
-                self.ema20[self.index] > self.ema50[self.index] and
-                self.ema50[self.index-1] < self.ema50[self.index] and
-                self.ema50[self.index] >self.sma50[self.index] and
-
-                self.is_candel_green(self.index) and
-                self.data.open[self.index] > self.ema20[self.index] and
-
-                self.is_candel_red(self.index-1) and
-                self.data.low[self.index-1] <= self.ema20[self.index-1] + self.telorans  and
-
-                self.is_candel_red(self.index-2) and
-                self.data.close[self.index-2] > self.ema20[self.index] 
-
-                
-            )
-
-    def new_sell(self) :
-        return(
-                self.ema20[self.index] < self.ema50[self.index] and
-                self.ema50[self.index-1] > self.ema50[self.index] and
-                self.ema50[self.index] < self.sma50[self.index] and
-
-                self.is_candel_red(self.index) and
-                self.data.open[self.index] < self.ema20[self.index] and
-
-                self.is_candel_green(self.index-1) and
-                self.data.high[self.index-1] >= self.ema20[self.index-1] - self.telorans and
-
-                self.is_candel_green(self.index-2) and
-                self.data.close[self.index-2] < self.ema20[self.index] 
-            )
-
-
-    def get_max_delay(self,timeframe_str,multiplier: float = 1.3) -> timedelta:
+    # ---------- helpers ----------
+    @staticmethod
+    def tf_to_timedelta(tf_str):
         tf_map = {'m': 60, 'h': 3600, 'd': 86400}
-        unit = timeframe_str[-1]
-        value = int(timeframe_str[:-1])
-        base_seconds = value * tf_map[unit]
-        max_delay_seconds = int(base_seconds * multiplier)
-        return timedelta(seconds=max_delay_seconds)
-    
-    def check_trade_result(self):
-        if not self.active_trade:
+        return timedelta(seconds=int(tf_str[:-1]) * tf_map[tf_str[-1]])
+
+    @staticmethod
+    def fmt(x):
+        return f'{x:,.2f}' if x >= 100 else (f'{x:.4f}' if x >= 1 else f'{x:.6f}')
+
+    def is_fresh(self):
+        """True only in live mode and only for the newest closed candle."""
+        if not self.live_data:
+            return False
+        bar_close = self.data.datetime.datetime(0) + self.tf
+        return bar_close <= datetime.utcnow() <= bar_close + self.tf * self.p.fresh_factor
+
+    def write_csv(self, event, candle_time, row):
+        try:
+            path = self.p.csv_path
+            new_file = (not os.path.exists(path)) or os.path.getsize(path) == 0
+            clean = {k: (round(v, 8) if isinstance(v, float) else v) for k, v in row.items()}
+            clean.update({
+                'logged_at_utc': datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+                'candle_open_utc': candle_time.strftime('%Y-%m-%d %H:%M'),
+                'symbol': self.Symbol,
+                'event': event,
+            })
+            with open(path, 'a', newline='', encoding='utf-8') as f:
+                w = csv.DictWriter(f, fieldnames=self.CSV_COLUMNS, restval='')
+                if new_file:
+                    w.writeheader()
+                w.writerow(clean)
+        except Exception as e:
+            print(f'CSV write failed for {self.Symbol}: {e}')
+
+    def emit(self, event, text, fresh, row=None):
+        dt = self.data.datetime.datetime(0)
+        if self.live_data:
+            if not fresh:
+                return
+            key = (self.Symbol, dt, event)
+            if key in MyStrategy._sent:
+                return                      # already handled for this candle
+            if len(MyStrategy._sent) > 5000:
+                MyStrategy._sent.clear()
+            MyStrategy._sent.add(key)
+            if self.telegram is not None:
+                asyncio.create_task(self.telegram.send_telegram_message(text, self.live_data))
+            if row is not None:
+                self.write_csv(event, dt, row)
+        elif self.p.verbose:
+            print(f'{dt.isoformat()}, {text}')
+
+    def signal_numbers(self):
+        ref = self.data.close[0]
+        dist = self.p.stop_atr * self.atr[0]
+        qty = self.p.risk_usd / dist
+        return {'price': ref, 'stop': ref - dist, 'stop_dist': dist,
+                'qty': qty, 'notional': qty * ref, 'risk_usd': self.p.risk_usd}
+
+    def signal_message(self, n):
+        msg = (f'🟢 {self.Symbol} 4h LONG SIGNAL\n'
+               f'1) Buy MARKET now (~ {self.fmt(n["price"])})\n'
+               f'2) Baad az fill: STOP MARKET (reduce-only) roye {self.fmt(n["stop"])}\n'
+               f'Stop distance: {self.fmt(n["stop_dist"])} ({n["stop_dist"] / n["price"] * 100:.1f}%)\n'
+               f'Risk: ${n["risk_usd"]:.2f} | Qty: {n["qty"]:.6g} | Notional: ${n["notional"]:.1f}')
+        if n['notional'] > self.p.capital:
+            msg += (f'\n⚠️ Notional bishtar az capital ({self.p.capital:.0f}$): '
+                    f'ahrom lazem ast. Skip kon ya risk ra kam kon.')
+        if n['notional'] < self.p.min_notional:
+            msg += '\n⚠️ Notional kam ast, min notional coin ra check kon.'
+        return msg
+
+    # ---------- main loop ----------
+    def next(self):
+        if len(self) <= self.p.entry_n:
             return
 
-        high = self.data.high[self.index-1]
-        low = self.data.low[self.index-1]
-        trade = self.active_trade
+        d = self.data
+        bar_time = d.datetime.datetime(0)
+        if self.live_data and bar_time + self.tf > datetime.utcnow():
+            return                          # candle still forming, ignore it
+        fresh = self.is_fresh()
 
-        if trade['type'] == 'long':
-            if low <= trade['sl']:
-                self.nok += 1
-                self.log(f'❌ LONG NOK | Total: OK={self.ok} NOK={self.nok}')
-                self.active_trade = None
-            elif high >= trade['tp']:
-                self.ok += 1
-                self.log(f'✅ LONG OK  | Total: OK={self.ok} NOK={self.nok}')
-                self.active_trade = None
+        # 1) pending entry at this candle's open
+        if self.pos is None and self.pending:
+            self.pending = False
+            risk = self.p.stop_atr * self.atr[-1]
+            entry = d.open[0]
+            self.pos = {'entry': entry, 'risk': risk, 'stop': entry - risk, 'bars': 0}
+            self.emit('open', f'{self.Symbol}: LONG opened at {self.fmt(entry)}, '
+                              f'stop {self.fmt(entry - risk)}', False)
 
-        elif trade['type'] == 'short':
-            if high >= trade['sl']:
-                self.nok += 1
-                self.log(f'❌ SHORT NOK | Total: OK={self.ok} NOK={self.nok}')
-                self.active_trade = None
-            elif low <= trade['tp']:
-                self.ok += 1
-                self.log(f'✅ SHORT OK  | Total: OK={self.ok} NOK={self.nok}')
-                self.active_trade = None
+        # 2) stop check, then trailing update
+        if self.pos is not None:
+            p = self.pos
+            p['bars'] += 1
+            if d.low[0] <= p['stop']:
+                px = min(d.open[0], p['stop'])      # gap through the stop fills at the open
+                r = (px - p['entry']) / p['risk'] - self.p.cost_pct / 100 * p['entry'] / p['risk']
+                self.r_list.append(r)
+                self.emit('exit',
+                          f'🔴 {self.Symbol}: STOP HIT ~ {self.fmt(px)} | R={r:+.2f} | {p["bars"]} candles.\n'
+                          f'Agar stop dar exchange bud, position baste shode.', fresh,
+                          row={'price': px, 'stop': p['stop'], 'r': r,
+                               'bars': p['bars'], 'entry_virtual': p['entry']})
+                self.pos = None
+            else:
+                new_stop = max(p['stop'], self.ll_exit[0])
+                if new_stop > p['stop']:
+                    old = p['stop']
+                    p['stop'] = new_stop
+                    self.emit('trail',
+                              f'🔼 {self.Symbol}: MOVE STOP UP to {self.fmt(new_stop)} (was {self.fmt(old)})',
+                              fresh, row={'price': d.close[0], 'stop': new_stop})
 
+        # 3) new signal (checked at the close, entry happens at the next open)
+        if self.pos is None and not self.pending and d.close[0] > self.hh_entry[-1]:
+            self.pending = True
+            n = self.signal_numbers()
+            self.emit('signal', self.signal_message(n), fresh, row=n)
+
+    # ---------- report ----------
     def stop(self):
-        total = self.ok + self.nok
-        winrate = (self.ok / total * 100) if total > 0 else 0
-        print(f"\n📊 {self.Symbol} Results:")
-        print(f"   ✅ OK      : {self.ok}")
-        print(f"   ❌ NOK     : {self.nok}")
-        print(f"   📈 WinRate : {winrate:.1f}%")
+        if self.live_data:
+            return
+        rs = self.r_list
+        n = len(rs)
+        wins = [r for r in rs if r > 0]
+        gross_win = sum(wins)
+        gross_loss = abs(sum(r for r in rs if r <= 0))
+        equity = peak = max_dd = 0.0
+        for r in rs:
+            equity += r
+            peak = max(peak, equity)
+            max_dd = max(max_dd, peak - equity)
+
+        print(f'\n{self.Symbol} Results (LONG only):')
+        print(f'   Trades        : {n}')
+        print(f'   WinRate       : {len(wins) / n * 100 if n else 0:.1f}%')
+        print(f'   Total R       : {sum(rs):+.2f}')
+        print(f'   Expectancy    : {sum(rs) / n if n else 0:+.3f} R / trade')
+        print(f'   Profit Factor : {gross_win / gross_loss if gross_loss else float("inf"):.2f}')
+        print(f'   Max Drawdown  : {max_dd:.2f} R')
